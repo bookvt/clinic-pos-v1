@@ -7,6 +7,7 @@
   <ItemGroup>
     <ProjectReference Include="..\ClinicPOS.Application\ClinicPOS.Application.csproj" />
     <ProjectReference Include="..\ClinicPOS.Infrastructure\ClinicPOS.Infrastructure.csproj" />
+    <ProjectReference Include="..\ClinicPOS.Domain\ClinicPOS.Domain.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0-preview.1.25120.3" />

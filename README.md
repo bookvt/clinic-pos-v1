@@ -265,7 +265,24 @@ curl -s -X DELETE http://localhost:5001/api/patients/<patient-id> \
 # → {"message":"Invalid username or password."}
 
 # Viewer tries to create (403 Forbidden)
+# → {"message":"Invalid username or password."}
+
+# Viewer tries to create (403 Forbidden)
 # → 403 status code
+
+### 7. Create a User (Admin only)
+```bash
+curl -s -X POST http://localhost:5001/api/users \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "username": "newdoctor",
+    "password": "DoctorPassword1!",
+    "fullName": "Dr. Strange",
+    "role": 1,
+    "branchIds": ["b2c3d4e5-f6a7-8901-bcde-f12345678901"]
+  }' | python3 -m json.tool
+```
 ```
 
 ---

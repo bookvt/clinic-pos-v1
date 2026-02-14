@@ -16,4 +16,5 @@ public class User : BaseEntity
 
     // Navigation
     public Tenant Tenant { get; set; } = null!;
+    public ICollection<Branch> Branches { get; set; } = new List<Branch>();
 }

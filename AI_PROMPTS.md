@@ -139,6 +139,13 @@ This document lists the prompts and logic refinements used to generate this code
 
 **Rationale:** These tests cover the two most critical business invariants (tenant isolation and phone uniqueness). NSubstitute mocks allow testing service logic without a real database.
 
+### 11. User Management & UI Polish
+**Decision:** Implemented `UserService` with BCrypt hashing and `UsersController` (Admin-only).
+**Rationale:** Critical for real-world usage where admins need to onboard staff. 
+
+**Decision:** Polished User Management UI with glassmorphism and gradients.
+**Rationale:** Ensures the "Admin" area feels as premium as the rest of the application, maintaining visual consistency (gradients, blurred backdrops).
+
 ---
 
 ## Iterative Refinements

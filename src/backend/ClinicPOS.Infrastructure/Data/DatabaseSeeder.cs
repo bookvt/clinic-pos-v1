@@ -30,9 +30,9 @@ public static class DatabaseSeeder
         var context = scope.ServiceProvider.GetRequiredService<ClinicDbContext>();
         var logger = scope.ServiceProvider.GetRequiredService<ILogger<ClinicDbContext>>();
 
-        // Create tables from the DbContext model (no EF migrations needed)
-        await context.Database.EnsureCreatedAsync();
-        logger.LogInformation("Database schema ensured.");
+        // Apply pending migrations (creates database if not exists)
+        await context.Database.MigrateAsync();
+        logger.LogInformation("Database migrations applied.");
 
         // Check if already seeded — use IgnoreQueryFilters because no
         // tenant context exists at startup, which would cause the

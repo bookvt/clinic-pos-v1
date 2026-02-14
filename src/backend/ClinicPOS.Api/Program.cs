@@ -48,7 +48,9 @@ builder.Services.AddAuthorization();
 builder.Services.AddScoped<ITenantService, TenantService>();
 builder.Services.AddScoped<IPatientRepository, PatientRepository>();
 builder.Services.AddScoped<IUserRepository, UserRepository>();
+builder.Services.AddScoped<IBranchRepository, BranchRepository>(); // Added BranchRepository
 builder.Services.AddScoped<IPatientService, PatientService>();
+builder.Services.AddScoped<IUserService, UserService>(); // Added UserService
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<IPatientCacheService, PatientCacheService>();
 

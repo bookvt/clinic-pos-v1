@@ -177,3 +177,48 @@ export async function deletePatient(id: string): Promise<void> {
 
   if (!res.ok) throw new Error('Failed to delete patient');
 }
+
+// ─── User API ──────────────────────────────────────────────────────
+
+export interface UserDto {
+  id: string;
+  username: string;
+  fullName: string;
+  email: string;
+  role: number;
+  isActive: boolean;
+  branches: BranchDto[];
+}
+
+export interface BranchDto {
+  id: string;
+  name: string;
+}
+
+export interface CreateUserRequest {
+  username: string;
+  password: string;
+  fullName: string;
+  role: number;
+  branchIds: string[];
+}
+
+export async function getUsers(): Promise<UserDto[]> {
+  const res = await apiFetch('/api/users');
+  if (!res.ok) throw new Error('Failed to fetch users');
+  return res.json();
+}
+
+export async function createUser(user: CreateUserRequest): Promise<UserDto> {
+  const res = await apiFetch('/api/users', {
+    method: 'POST',
+    body: JSON.stringify(user),
+  });
+
+  if (!res.ok) {
+    const error = await res.json();
+    throw new Error(error.message || 'Failed to create user');
+  }
+
+  return res.json();
+}

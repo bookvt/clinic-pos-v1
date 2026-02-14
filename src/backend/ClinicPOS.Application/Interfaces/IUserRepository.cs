@@ -9,4 +9,5 @@ public interface IUserRepository
 {
     Task<User?> GetByUsernameAsync(string username, Guid tenantId);
     Task<IEnumerable<User>> GetAllAsync(Guid tenantId);
+    Task<User> CreateAsync(User user);
 }
