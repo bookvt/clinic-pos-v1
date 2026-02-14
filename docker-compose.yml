@@ -1,0 +1,97 @@
+version: "3.8"
+
+services:
+  # ─── PostgreSQL Database ─────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: clinicpos-db
+    environment:
+      POSTGRES_DB: clinicpos
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  # ─── Redis Cache ─────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: clinicpos-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 3
+      start_period: 3s
+
+  # ─── RabbitMQ Message Broker ─────────────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: clinicpos-rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # ─── .NET 10 Backend API ─────────────────────────────────────────
+  api:
+    build:
+      context: ./src/backend
+      dockerfile: Dockerfile
+    container_name: clinicpos-api
+    ports:
+      - "5001:5000"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: "Host=db;Port=5432;Database=clinicpos;Username=postgres;Password=postgres123"
+      ConnectionStrings__Redis: "redis:6379"
+      Jwt__Key: "ClinicPOS-SecretKey-2024-MustBe32CharsLong!"
+      Jwt__Issuer: "ClinicPOS"
+      Jwt__Audience: "ClinicPOS-Client"
+      Jwt__ExpireHours: "8"
+      RabbitMQ__Host: "rabbitmq"
+      RabbitMQ__Port: "5672"
+      RabbitMQ__Username: "guest"
+      RabbitMQ__Password: "guest"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ─── Next.js Frontend ───────────────────────────────────────────
+  frontend:
+    build:
+      context: ./src/frontend
+      dockerfile: Dockerfile
+    container_name: clinicpos-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      API_PROXY_URL: "http://api:5000"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

@@ -1,0 +1,9 @@
+{
+  "name": "Clinic POS",
+  "short_name": "ClinicPOS",
+  "description": "Multi-tenant Clinic POS Platform",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f0c29",
+  "theme_color": "#6366f1"
+}
