@@ -47,54 +47,233 @@ graph TB
     CACHE --> RD
 ```
 
-### Tenant Isolation Strategy
+### How Tenant Safety Works
 
-Every request flows through this pipeline:
+Every request flows through a 4-step pipeline that guarantees tenant isolation:
 
-1. **JWT Authentication** → Validates token and extracts claims
-2. **TenantMiddleware** → Reads `TenantId` from JWT claims (or `X-Tenant-Id` header fallback)
-3. **ITenantService** → Stores the tenant ID for the current request scope
-4. **EF Core Global Query Filters** → Automatically appends `WHERE TenantId = @currentTenantId` to every query
+```
+Request → JWT Auth → TenantMiddleware → ITenantService → EF Core Global Query Filter
+```
 
-This ensures **zero possibility of cross-tenant data leakage** at the database level.
+1. **JWT Authentication** — Validates the Bearer token and extracts claims (including `TenantId`)
+2. **TenantMiddleware** — Reads `TenantId` from JWT claims (fallback: `X-Tenant-Id` header for testing)
+3. **ITenantService** — Stores the tenant ID in a scoped service for the current HTTP request
+4. **EF Core Global Query Filters** — Automatically appends `WHERE TenantId = @currentTenantId` to **every** database query on tenant-scoped entities (`Patient`, `User`, `Branch`)
+
+**Result:** It is impossible for any API call to read, update, or delete data belonging to another tenant. The filter is enforced at the ORM level — even if a developer forgets to add a WHERE clause, the filter is still active.
+
+**Login exception:** During authentication, `IgnoreQueryFilters()` is used to search usernames across all tenants (since no TenantId is known yet). The TenantId is then embedded into the JWT for all subsequent requests.
+
+---
+
+## Assumptions and Trade-offs
+
+### Assumptions
+- **Single database, shared schema** — All tenants share the same PostgreSQL database and tables. Isolation is enforced via `TenantId` column + EF Core Global Query Filters, not via separate databases per tenant.
+- **No EF Migrations** — Database schema is created via `EnsureCreatedAsync()` at startup. This is simpler for v1 but means schema changes require dropping and recreating the database.
+- **Seeded data only** — The system starts with 1 tenant, 2 branches, and 3 users. There is no tenant registration or user self-service in v1.
+- **RabbitMQ reserved** — RabbitMQ is included in Docker Compose for future use (e.g., async notifications, audit logging) but is not actively consumed in v1.
+
+### Trade-offs
+| Decision | Pro | Con |
+|----------|-----|-----|
+| Global Query Filters for isolation | Zero chance of cross-tenant leakage; automatic at ORM level | Requires `IgnoreQueryFilters()` for cross-tenant ops (login) |
+| Shared database per tenant | Simple to deploy and manage; easy joins | Not suitable for very large tenants needing dedicated DB |
+| `EnsureCreatedAsync` vs Migrations | Faster startup, no migration files to manage | Cannot do incremental schema updates without data loss |
+| BCrypt for passwords | Industry-standard, built-in salt | Slower than SHA-based hashing (intentionally, for security) |
+| JWT in claims (not DB lookup) | Fast auth, no DB hit per request | Token revocation requires waiting for expiry (8h TTL) |
+| Redis cache with aggressive invalidation | Always-fresh data after mutations | Cache is invalidated on every write (could be optimized with partial invalidation) |
+| Next.js API route handler as proxy | Works in Docker standalone mode with runtime env vars | Adds one extra hop for API requests |
 
 ---
 
 ## How to Run
 
-### Prerequisites
-
-- [Docker](https://www.docker.com/) & Docker Compose installed
-
-### Step-by-step
+### One Command
 
 ```bash
-# 1. Clone / navigate to the project
-cd "aura online test"
-
-# 2. Start all services (API, Frontend, PostgreSQL, Redis, RabbitMQ)
 docker compose up -d --build
-
-# 3. Wait for services to be healthy (about 30 seconds)
-docker compose ps
-
-# 4. Access the application
-#    Frontend:  http://localhost:3000
-#    API:       http://localhost:5000/swagger
-#    RabbitMQ:  http://localhost:15672 (guest/guest)
 ```
 
-### Stop services
+That's it. This starts 5 services: PostgreSQL, Redis, RabbitMQ, .NET API, and Next.js frontend.
+
+| Service | URL |
+|---------|-----|
+| Frontend | http://localhost:3000 |
+| API (Swagger) | http://localhost:5001/swagger |
+| RabbitMQ Management | http://localhost:15672 (guest/guest) |
+
+### Stop
 
 ```bash
-docker compose down          # Stop containers
-docker compose down -v       # Stop & remove volumes (wipes DB)
+docker compose down          # Keep data
+docker compose down -v       # Wipe database
 ```
 
-### Run Tests
+---
+
+## Environment Variables
+
+All variables are pre-configured in `docker-compose.yml`. For local development or custom deployment, here is the complete reference:
+
+### `.env.example`
+
+```env
+# ─── PostgreSQL ─────────────────────────────────────────
+POSTGRES_DB=clinicpos
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=postgres123
+
+# ─── .NET API ───────────────────────────────────────────
+ASPNETCORE_ENVIRONMENT=Production
+ConnectionStrings__DefaultConnection=Host=db;Port=5432;Database=clinicpos;Username=postgres;Password=postgres123
+ConnectionStrings__Redis=redis:6379
+
+# ─── JWT ────────────────────────────────────────────────
+Jwt__Key=ClinicPOS-SecretKey-2024-MustBe32CharsLong!
+Jwt__Issuer=ClinicPOS
+Jwt__Audience=ClinicPOS-Client
+Jwt__ExpireHours=8
+
+# ─── RabbitMQ ───────────────────────────────────────────
+RabbitMQ__Host=rabbitmq
+RabbitMQ__Port=5672
+RabbitMQ__Username=guest
+RabbitMQ__Password=guest
+
+# ─── Next.js Frontend ──────────────────────────────────
+API_PROXY_URL=http://api:5000
+```
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `ConnectionStrings__DefaultConnection` | PostgreSQL connection string | `Host=db;Port=5432;...` |
+| `ConnectionStrings__Redis` | Redis host:port | `redis:6379` |
+| `Jwt__Key` | JWT signing key (min 32 chars) | `ClinicPOS-SecretKey-2024-MustBe32CharsLong!` |
+| `Jwt__ExpireHours` | Token expiry in hours | `8` |
+| `API_PROXY_URL` | Backend URL for Next.js proxy (server-side only) | `http://api:5000` |
+
+---
+
+## Seeded Users & How to Login
+
+The database is **automatically seeded** on first startup with:
+
+- **1 Tenant:** Aura Clinic (`aura-clinic`)
+- **2 Branches:** Downtown, Riverside
+- **3 Users:**
+
+| Role | Username | Password | What They Can Do |
+|------|----------|----------|------------------|
+| **Admin** | `admin` | `P@ssw0rd123` | Full CRUD + Delete patients |
+| **User** | `user` | `P@ssw0rd123` | Create, Read, Update patients |
+| **Viewer** | `viewer` | `P@ssw0rd123` | Read-only access |
+
+### How to Login
+
+**Via Frontend:** Go to http://localhost:3000 → click "Admin" / "User" / "Viewer" quick-fill button → Sign In
+
+**Via API:**
+```bash
+curl -s -X POST http://localhost:5001/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"P@ssw0rd123"}'
+```
+
+The response includes a `token` field — use it as `Authorization: Bearer <token>` in subsequent requests.
+
+---
+
+## API Examples (curl)
+
+### 1. Login (get JWT token)
 
 ```bash
-# Inside Docker
+# Login as admin
+TOKEN=$(curl -s -X POST http://localhost:5001/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"P@ssw0rd123"}' | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+
+echo $TOKEN
+```
+
+### 2. List all patients
+
+```bash
+curl -s http://localhost:5001/api/patients \
+  -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+### 3. Create a patient
+
+```bash
+curl -s -X POST http://localhost:5001/api/patients \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "Somchai",
+    "lastName": "Jaidee",
+    "phone": "089-123-4567",
+    "email": "somchai@email.com",
+    "dateOfBirth": "1990-05-15",
+    "gender": "Male",
+    "address": "123 Sukhumvit Road, Bangkok",
+    "medicalNotes": "Allergic to penicillin"
+  }' | python3 -m json.tool
+```
+
+### 4. Get a patient by ID
+
+```bash
+# Replace <patient-id> with the actual UUID from step 3
+curl -s http://localhost:5001/api/patients/<patient-id> \
+  -H "Authorization: Bearer $TOKEN" | python3 -m json.tool
+```
+
+### 5. Update a patient
+
+```bash
+curl -s -X PUT http://localhost:5001/api/patients/<patient-id> \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "Somchai",
+    "lastName": "Jaidee",
+    "phone": "089-123-4567",
+    "email": "somchai.updated@email.com",
+    "dateOfBirth": "1990-05-15",
+    "gender": "Male",
+    "address": "456 Silom Road, Bangkok",
+    "medicalNotes": "Allergic to penicillin, Diabetic"
+  }' | python3 -m json.tool
+```
+
+### 6. Delete a patient (Admin only)
+
+```bash
+curl -s -X DELETE http://localhost:5001/api/patients/<patient-id> \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Error Examples
+
+```bash
+# Duplicate phone (409 Conflict)
+# → {"message":"A patient with phone number '089-123-4567' already exists in this clinic."}
+
+# Wrong password (401 Unauthorized)
+# → {"message":"Invalid username or password."}
+
+# Viewer tries to create (403 Forbidden)
+# → 403 status code
+```
+
+---
+
+## How to Run Tests
+
+```bash
+# Via Docker (no local SDK needed)
 docker compose run --rm api dotnet test /src/ClinicPOS.Tests/
 
 # Or locally (requires .NET 10 SDK)
@@ -102,119 +281,13 @@ cd src/backend
 dotnet test
 ```
 
----
+### What the tests cover
 
-## Default Credentials
-
-The database is automatically seeded with 1 tenant, 2 branches, and 3 users:
-
-| Role | Username | Password | Permissions |
-|------|----------|----------|-------------|
-| **Admin** | `admin` | `P@ssw0rd123` | Full CRUD + Delete |
-| **User** | `user` | `P@ssw0rd123` | Create + Read + Update |
-| **Viewer** | `viewer` | `P@ssw0rd123` | Read Only |
-
-**Tenant:** Aura Clinic (`aura-clinic`)
-**Branches:** Aura Clinic - Downtown, Aura Clinic - Riverside
-
----
-
-## API Endpoints
-
-Base URL: `http://localhost:5000`
-
-### Authentication
-
-#### `POST /api/auth/login`
-
-```json
-// Request
-{
-  "username": "admin",
-  "password": "P@ssw0rd123"
-}
-
-// Response 200
-{
-  "token": "eyJhbGciOiJIUzI1NiIs...",
-  "username": "admin",
-  "fullName": "System Administrator",
-  "role": "Admin",
-  "tenantId": "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  "expiresAt": "2026-02-15T06:00:00Z"
-}
-```
-
-### Patients (Requires Bearer Token)
-
-| Method | Endpoint | Role Required | Description |
-|--------|----------|---------------|-------------|
-| `GET` | `/api/patients` | Any authenticated | List all patients (tenant-scoped) |
-| `GET` | `/api/patients/{id}` | Any authenticated | Get patient by ID |
-| `POST` | `/api/patients` | Admin, User | Create patient |
-| `PUT` | `/api/patients/{id}` | Admin, User | Update patient |
-| `DELETE` | `/api/patients/{id}` | Admin only | Delete patient |
-
-#### `POST /api/patients`
-
-```json
-// Request (Header: Authorization: Bearer <token>)
-{
-  "firstName": "Somchai",
-  "lastName": "Jaidee",
-  "phone": "089-123-4567",
-  "email": "somchai@email.com",
-  "dateOfBirth": "1990-05-15",
-  "gender": "Male",
-  "address": "123 Sukhumvit Road, Bangkok",
-  "medicalNotes": "Allergic to penicillin"
-}
-
-// Response 201
-{
-  "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "firstName": "Somchai",
-  "lastName": "Jaidee",
-  "phone": "089-123-4567",
-  "email": "somchai@email.com",
-  "dateOfBirth": "1990-05-15T00:00:00",
-  "gender": "Male",
-  "address": "123 Sukhumvit Road, Bangkok",
-  "medicalNotes": "Allergic to penicillin",
-  "isActive": true,
-  "createdAt": "2026-02-14T07:00:00Z",
-  "updatedAt": "2026-02-14T07:00:00Z"
-}
-```
-
-#### `PUT /api/patients/{id}`
-
-```json
-// Request (same schema as POST)
-{
-  "firstName": "Somchai",
-  "lastName": "Jaidee",
-  "phone": "089-123-4567",
-  "email": "somchai.updated@email.com",
-  "dateOfBirth": "1990-05-15",
-  "gender": "Male",
-  "address": "456 Silom Road, Bangkok",
-  "medicalNotes": "Allergic to penicillin, Diabetic"
-}
-```
-
-#### Error Responses
-
-```json
-// 409 Conflict (Duplicate phone within tenant)
-{ "message": "A patient with phone number '089-123-4567' already exists in this clinic." }
-
-// 401 Unauthorized
-{ "message": "Invalid username or password." }
-
-// 404 Not Found
-{ "message": "Patient with ID '...' not found." }
-```
+| Test | What it verifies |
+|------|-----------------|
+| `GetAll_Returns_Only_Current_Tenant_Patients` | Tenant A cannot see Tenant B's patients |
+| `Create_Rejects_Duplicate_Phone_Within_Same_Tenant` | Same phone in same clinic → 409 error |
+| `Create_Allows_Duplicate_Phone_Across_Different_Tenants` | Same phone in different clinics → allowed |
 
 ---
 
@@ -229,8 +302,8 @@ Base URL: `http://localhost:5000`
 | Message Broker | RabbitMQ | 3 |
 | Frontend | Next.js (App Router) | 15.1 |
 | Styling | Tailwind CSS | 3.4 |
-| Auth | JWT Bearer | - |
-| Tests | xUnit + NSubstitute | - |
+| Auth | JWT Bearer | — |
+| Tests | xUnit + NSubstitute | — |
 | Container | Docker Compose | v3.8 |
 
 ---
@@ -246,7 +319,7 @@ Base URL: `http://localhost:5000`
     │   ├── ClinicPOS.sln
     │   ├── Dockerfile
     │   ├── ClinicPOS.Domain/          # Entities, Enums, Interfaces
-    │   ├── ClinicPOS.Application/     # DTOs, Services, Validators
+    │   ├── ClinicPOS.Application/     # DTOs, Services, Business Logic
     │   ├── ClinicPOS.Infrastructure/  # EF Core, Redis, Seeder
     │   ├── ClinicPOS.Api/             # Controllers, Middleware
     │   └── ClinicPOS.Tests/           # xUnit + NSubstitute
@@ -254,16 +327,9 @@ Base URL: `http://localhost:5000`
         ├── Dockerfile
         └── src/
             ├── app/                   # Next.js App Router pages
+            │   └── api/[...path]/     # API proxy route handler
             └── lib/                   # API client & auth helpers
 ```
-
-## Redis Caching Strategy
-
-Patient lists are cached using the key pattern: `tenant:{tenantId}:patients`
-
-- **Cache Hit**: Returns cached patient list (10-minute TTL)
-- **Cache Miss**: Queries database, caches result, returns data
-- **Invalidation**: Cache is invalidated on any Create, Update, or Delete operation
 
 ---
 
